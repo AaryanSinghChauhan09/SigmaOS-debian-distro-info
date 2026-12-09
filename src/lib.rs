@@ -5,6 +5,8 @@
 //! database (`/usr/share/distro-info/debian.csv`) and answers
 //! stable/oldstable/testing/LTS/ELTS/supported queries for a given date.
 
+#![forbid(unsafe_code)]
+
 use std::io::Write;
 
 pub const PROG: &str = "debian-distro-info";
