@@ -1,14 +1,22 @@
 //! debian-distro-info — query the Debian release database.
 //!
-//! Drop-in compatible with the reference `debian-distro-info` tool:
-//! reads the distro-info CSV database (`/usr/share/distro-info/debian.csv`)
-//! and answers stable/oldstable/testing/LTS/ELTS/supported queries for a
-//! given date.
+//! Faithful port of the reference C `debian-distro-info` tool
+//! (distro-info 1.20, DEBIAN variant): reads the distro-info CSV
+//! database (`/usr/share/distro-info/debian.csv`) and answers
+//! stable/oldstable/testing/LTS/ELTS/supported queries for a given date.
 
 use std::io::Write;
 
 pub const PROG: &str = "debian-distro-info";
 pub const DEFAULT_CSV: &str = "/usr/share/distro-info/debian.csv";
+const CSV_HEADER: &str = "version,codename,series,created,release,eol,eol-lts,eol-elts";
+const DISTRO_NAME: &str = "Debian";
+
+const MILESTONES: [&str; 5] = ["created", "release", "eol", "eol-lts", "eol-elts"];
+
+const OUTDATED_ERROR: &str = "Distribution data outdated.\n\
+Please check for an update for distro-info-data. \
+See /usr/share/doc/distro-info-data/README.Debian for details.";
 
 const USAGE: &str = r#"Usage: debian-distro-info [options]
 
@@ -36,40 +44,13 @@ Options:
 See debian-distro-info(1) for more info.
 "#;
 
-const EXACTLY_ONE: &str = "You have to select exactly one of --alias, --all, \
---devel, --elts, --lts, --oldstable, --stable, --supported, --series, \
---testing, --unsupported.";
-
-const OUTDATED: &str = "Distribution data outdated.\n\
-Please check for an update for distro-info-data. \
-See /usr/share/doc/distro-info-data/README.Debian for details.";
-
-const MILESTONES: [&str; 5] = ["created", "release", "eol", "eol-lts", "eol-elts"];
-
-/// One row of the distro-info CSV database.
-#[derive(Debug, Clone, Default)]
-pub struct Dist {
-    pub version: String,
-    pub codename: String,
-    pub series: String,
-    pub created: String,
-    pub release: String,
-    pub eol: String,
-    pub eol_lts: String,
-    pub eol_elts: String,
-}
-
-impl Dist {
-    fn date(&self, milestone: &str) -> &str {
-        match milestone {
-            "created" => &self.created,
-            "release" => &self.release,
-            "eol" => &self.eol,
-            "eol-lts" => &self.eol_lts,
-            "eol-elts" => &self.eol_elts,
-            _ => "",
-        }
-    }
+/// A calendar date, mirroring the C `date_t` (year unchecked, month/day
+/// range-checked by `is_valid_date`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Date {
+    pub year: i64,
+    pub month: i64,
+    pub day: i64,
 }
 
 /// Days since 1970-01-01 for a civil date (Howard Hinnant's algorithm).
@@ -83,91 +64,327 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     era * 146097 + doe - 719468
 }
 
+/// Inverse of `days_from_civil`: days since epoch -> (year, month, day).
+fn civil_from_days(z: i64) -> (i64, i64, i64) {
+    let z = z + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
 fn is_leap(y: i64) -> bool {
     (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
 }
 
-fn dim(y: i64, m: i64) -> i64 {
-    match m {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 if is_leap(y) => 29,
-        2 => 28,
-        _ => 0,
-    }
-}
+const DAYS_IN_MONTH: [i64; 12] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 
-/// Parse a `YYYY-M-D` date; components may be unpadded but must be digits.
-fn parse_date(s: &str) -> Option<i64> {
-    let parts: Vec<&str> = s.split('-').collect();
-    if parts.len() != 3 {
-        return None;
-    }
-    let mut nums = [0i64; 3];
-    for (i, p) in parts.iter().enumerate() {
-        if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
+fn is_valid_date(y: i64, m: i64, d: i64) -> bool {
+    (1..=12).contains(&m)
+        && d >= 1
+        && d <= if is_leap(y) && m == 2 {
+            29
+        } else {
+            DAYS_IN_MONTH[(m - 1) as usize]
         }
-        nums[i] = p.parse().ok()?;
+}
+
+/// Parse one `%u` field the way sscanf does: skip leading whitespace,
+/// accept an optional sign, require at least one digit, saturate like
+/// strtoul and truncate to 32 bits.
+fn scan_uint(s: &str, pos: &mut usize) -> Option<u32> {
+    let b = s.as_bytes();
+    while *pos < b.len() && b[*pos].is_ascii_whitespace() {
+        *pos += 1;
     }
-    let (y, m, d) = (nums[0], nums[1], nums[2]);
-    if !(1..=12).contains(&m) || d < 1 || d > dim(y, m) {
+    let mut neg = false;
+    if *pos < b.len() && (b[*pos] == b'+' || b[*pos] == b'-') {
+        neg = b[*pos] == b'-';
+        *pos += 1;
+    }
+    let start = *pos;
+    let mut v: u64 = 0;
+    while *pos < b.len() && b[*pos].is_ascii_digit() {
+        v = v.saturating_mul(10).saturating_add((b[*pos] - b'0') as u64);
+        *pos += 1;
+    }
+    if *pos == start {
         return None;
     }
-    Some(days_from_civil(y, m, d))
+    // strtoul saturates at ULONG_MAX; %u then truncates to unsigned int.
+    let v = if neg { v.wrapping_neg() } else { v };
+    Some(v as u32)
 }
 
-/// Today's date as days since epoch (UTC).
-pub fn today_days() -> i64 {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-    secs.div_euclid(86400)
+/// sscanf(s, "%u-%u-%u") + is_valid_date. Trailing characters are ignored,
+/// matching sscanf semantics.
+fn parse_date_arg(s: &str) -> Option<Date> {
+    let mut pos = 0usize;
+    let year = scan_uint(s, &mut pos)? as i64;
+    if pos >= s.len() || s.as_bytes()[pos] != b'-' {
+        return None;
+    }
+    pos += 1;
+    let month = scan_uint(s, &mut pos)? as i64;
+    if pos >= s.len() || s.as_bytes()[pos] != b'-' {
+        return None;
+    }
+    pos += 1;
+    let day = scan_uint(s, &mut pos)? as i64;
+    if !is_valid_date(year, month, day) {
+        return None;
+    }
+    Some(Date { year, month, day })
 }
 
-/// Parse the distro-info CSV (header + rows).
-pub fn parse_csv(text: &str) -> Result<Vec<Dist>, String> {
-    let mut lines = text.lines();
+/// One row of the distro-info CSV database. Milestones are `None` when the
+/// field is absent (strsep ran out of fields); invalid dates fail the whole
+/// file at parse time.
+#[derive(Debug, Clone, Default)]
+pub struct Dist {
+    pub version: String,
+    pub codename: String,
+    pub series: String,
+    pub created: Option<Date>,
+    pub release: Option<Date>,
+    pub eol: Option<Date>,
+    pub eol_lts: Option<Date>,
+    pub eol_elts: Option<Date>,
+}
+
+/// Parse the distro-info CSV exactly like `read_data`: the first line must
+/// start with CSV_HEADER; empty lines and `#` comments are skipped; fields
+/// are extracted with strsep(","); missing fields yield unset milestones,
+/// empty-but-present date fields are errors. Any failure invalidates the
+/// whole file.
+pub fn parse_csv(text: &str) -> Result<Vec<Dist>, Vec<String>> {
+    let mut errors = Vec::new();
+    let mut lines = text.split('\n');
     let header = lines.next().unwrap_or("");
-    if !header.starts_with("version,codename,series,created,release") {
-        return Err(format!("malformed distro-info data file `{DEFAULT_CSV}'"));
+    if !header.starts_with(CSV_HEADER) {
+        errors.push(format!(
+            "Header `{header}' in file `{DEFAULT_CSV}' does not start with `{CSV_HEADER}'."
+        ));
     }
     let mut out = Vec::new();
-    for line in lines {
-        if line.trim().is_empty() {
+    for (idx, line) in lines.enumerate() {
+        let lineno = idx + 2; // header is line 1
+        if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let f: Vec<&str> = line.split(',').collect();
-        let get = |i: usize| f.get(i).copied().unwrap_or("").to_string();
+        // strsep(&line, ",") semantics: field i is parts[i]; once the parts
+        // run out strsep returns NULL.
+        let parts: Vec<&str> = line.split(',').collect();
+        let field = |i: usize| parts.get(i).copied();
+        let mut milestone = |i: usize, name: &str| -> Option<Date> {
+            match field(3 + i) {
+                None => None,
+                Some(s) => match parse_date_arg(s) {
+                    Some(d) => Some(d),
+                    None => {
+                        errors.push(format!(
+                            "Invalid date `{s}' in file `{DEFAULT_CSV}' at line {lineno} in column `{name}'."
+                        ));
+                        None
+                    }
+                },
+            }
+        };
         out.push(Dist {
-            version: get(0),
-            codename: get(1),
-            series: get(2),
-            created: get(3),
-            release: get(4),
-            eol: get(5),
-            eol_lts: get(6),
-            eol_elts: get(7),
+            version: field(0).unwrap_or("").to_string(),
+            codename: field(1).unwrap_or("").to_string(),
+            series: field(2).unwrap_or("").to_string(),
+            created: milestone(0, "created"),
+            release: milestone(1, "release"),
+            eol: milestone(2, "eol"),
+            eol_lts: milestone(3, "eol-lts"),
+            eol_elts: milestone(4, "eol-elts"),
         });
     }
-    Ok(out)
+    if out.is_empty() {
+        errors.push(format!("No data found in file `{DEFAULT_CSV}'."));
+    }
+    if errors.is_empty() {
+        Ok(out)
+    } else {
+        Err(errors)
+    }
 }
 
+// ---- date predicates (date_ge is >= on y/m/d) ----
+
+fn created(d: &Dist, date: Date) -> bool {
+    d.created.is_some_and(|c| date >= c)
+}
+
+fn released(d: &Dist, date: Date) -> bool {
+    !d.version.is_empty() && d.release.is_some_and(|r| date >= r)
+}
+
+fn eol(d: &Dist, date: Date) -> bool {
+    d.eol.is_some_and(|e| date >= e)
+}
+
+/// `!eol_lts || date >= eol_lts` — true when unset or reached.
+fn eol_lts_reached(d: &Dist, date: Date) -> bool {
+    d.eol_lts.is_none_or(|l| date >= l)
+}
+
+/// `!eol_elts || date >= eol_elts`.
+fn eol_elts_reached(d: &Dist, date: Date) -> bool {
+    d.eol_elts.is_none_or(|l| date >= l)
+}
+
+// ---- filters ----
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Selector {
-    Alias,
+enum Filter {
     All,
     Devel,
-    Elts,
-    Lts,
     Oldstable,
+    Testing,
     Stable,
     Supported,
-    Series,
-    Testing,
+    Lts,
+    Elts,
     Unsupported,
 }
+
+fn filter_all(_: Date, _: &Dist) -> bool {
+    true
+}
+
+fn filter_devel(date: Date, d: &Dist) -> bool {
+    created(d, date) && !released(d, date) && d.version.is_empty()
+}
+
+fn filter_oldstable(date: Date, d: &Dist) -> bool {
+    created(d, date) && released(d, date)
+}
+
+fn filter_testing(date: Date, d: &Dist) -> bool {
+    created(d, date) && !released(d, date)
+}
+
+fn filter_stable(date: Date, d: &Dist) -> bool {
+    released(d, date) && !eol(d, date)
+}
+
+fn filter_supported(date: Date, d: &Dist) -> bool {
+    created(d, date) && !eol(d, date)
+}
+
+fn filter_lts_supported(date: Date, d: &Dist) -> bool {
+    created(d, date) && eol(d, date) && !eol_lts_reached(d, date)
+}
+
+fn filter_elts_supported(date: Date, d: &Dist) -> bool {
+    created(d, date) && eol_lts_reached(d, date) && !eol_elts_reached(d, date)
+}
+
+fn filter_unsupported(date: Date, d: &Dist) -> bool {
+    created(d, date) && eol(d, date)
+}
+
+fn apply_filter(f: Filter, date: Date, d: &Dist) -> bool {
+    match f {
+        Filter::All => filter_all(date, d),
+        Filter::Devel => filter_devel(date, d),
+        Filter::Oldstable => filter_oldstable(date, d),
+        Filter::Testing => filter_testing(date, d),
+        Filter::Stable => filter_stable(date, d),
+        Filter::Supported => filter_supported(date, d),
+        Filter::Lts => filter_lts_supported(date, d),
+        Filter::Elts => filter_elts_supported(date, d),
+        Filter::Unsupported => filter_unsupported(date, d),
+    }
+}
+
+// ---- selectors ----
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Select {
+    First,
+    LatestCreated,
+    LatestRelease,
+    Oldstable,
+}
+
+fn select_first<'a>(list: &[&'a Dist]) -> Option<&'a Dist> {
+    list.first().copied()
+}
+
+/// Last element with the maximum milestone wins (>= replaces).
+fn select_latest<'a>(list: &[&'a Dist], milestone: fn(&Dist) -> Option<Date>) -> Option<&'a Dist> {
+    let mut selected = *list.first()?;
+    for d in &list[1..] {
+        if milestone(d)
+            .zip(milestone(selected))
+            .is_some_and(|(a, b)| a >= b)
+        {
+            selected = d;
+        }
+    }
+    Some(selected)
+}
+
+fn select_oldstable<'a>(list: &[&'a Dist]) -> Option<&'a Dist> {
+    let mut newest = *list.first()?;
+    let mut second: Option<&Dist> = None;
+    for d in &list[1..] {
+        let dr = d.release.unwrap_or(Date {
+            year: 0,
+            month: 0,
+            day: 0,
+        });
+        let nr = newest.release.unwrap_or(Date {
+            year: 0,
+            month: 0,
+            day: 0,
+        });
+        if dr >= nr {
+            second = Some(newest);
+            newest = d;
+        } else if let Some(s) = second {
+            let sr = s.release.unwrap_or(Date {
+                year: 0,
+                month: 0,
+                day: 0,
+            });
+            if dr >= sr {
+                second = Some(d);
+            }
+        }
+    }
+    second
+}
+
+fn get_distro(dists: &[Dist], date: Date, filter: Filter, select: Select) -> Option<&Dist> {
+    let filtered: Vec<&Dist> = dists
+        .iter()
+        .filter(|d| apply_filter(filter, date, d))
+        .collect();
+    if filtered.is_empty() {
+        return None;
+    }
+    match select {
+        Select::First => select_first(&filtered),
+        Select::LatestCreated => select_latest(&filtered, |d| d.created),
+        Select::LatestRelease => select_latest(&filtered, |d| d.release),
+        Select::Oldstable => select_oldstable(&filtered),
+    }
+}
+
+fn select_series<'a>(dists: &'a [Dist], series: &str) -> Option<&'a Dist> {
+    dists.iter().find(|d| d.series == series)
+}
+
+// ---- printing ----
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Format {
@@ -176,256 +393,340 @@ enum Format {
     Release,
 }
 
-struct Opts {
-    selector_count: usize,
-    selector: Option<Selector>,
-    alias: Option<String>,
-    series: Option<String>,
-    date: Option<String>,
-    /// -y or --days seen (enables days-until mode).
-    days_mode: bool,
-    /// Explicit milestone from --days=V or -yV; last one wins.
-    milestone: Option<String>,
-    format: Format,
-    trailing: Vec<String>,
+/// days = milestone - date (negative once the milestone has passed);
+/// None when the milestone date is unset.
+fn calculate_days(d: &Dist, date: Date, idx: usize) -> Option<i64> {
+    let ms = match idx {
+        0 => d.created,
+        1 => d.release,
+        2 => d.eol,
+        3 => d.eol_lts,
+        _ => d.eol_elts,
+    }?;
+    let dd = days_from_civil(date.year, date.month, date.day);
+    let md = days_from_civil(ms.year, ms.month, ms.day);
+    Some(md - dd)
 }
 
-fn fail(err: &mut dyn Write, prog: &str, msg: &str) -> i32 {
-    let _ = writeln!(err, "{prog}: {msg}");
-    1
+fn print_distro(
+    d: &Dist,
+    out: &mut dyn Write,
+    fmt: Format,
+    just_days: bool,
+    date_index: Option<usize>,
+    date: Date,
+) -> std::io::Result<()> {
+    let days = date_index.and_then(|i| calculate_days(d, date, i));
+    let unknown = date_index.is_some() && days.is_none();
+    match fmt {
+        Format::Codename => {
+            if date_index.is_none() {
+                writeln!(out, "{}", d.series)
+            } else if unknown {
+                if just_days {
+                    writeln!(out, "(unknown)")
+                } else {
+                    writeln!(out, "{} (unknown)", d.series)
+                }
+            } else {
+                let n = days.unwrap_or(0);
+                if just_days {
+                    writeln!(out, "{n}")
+                } else {
+                    writeln!(out, "{} {n}", d.series)
+                }
+            }
+        }
+        Format::Fullname => {
+            let head = format!("{DISTRO_NAME} {} \"{}\"", d.version, d.codename);
+            if date_index.is_none() {
+                writeln!(out, "{head}")
+            } else if unknown {
+                if just_days {
+                    writeln!(out, "(unknown)")
+                } else {
+                    writeln!(out, "{head} (unknown)")
+                }
+            } else {
+                let n = days.unwrap_or(0);
+                if just_days {
+                    writeln!(out, "{n}")
+                } else {
+                    writeln!(out, "{head} {n}")
+                }
+            }
+        }
+        Format::Release => {
+            let s = if d.version.is_empty() {
+                d.series.as_str()
+            } else {
+                d.version.as_str()
+            };
+            if date_index.is_none() {
+                writeln!(out, "{s}")
+            } else if unknown {
+                if just_days {
+                    writeln!(out, "(unknown)")
+                } else {
+                    writeln!(out, "{s} (unknown)")
+                }
+            } else {
+                let n = days.unwrap_or(0);
+                if just_days {
+                    writeln!(out, "{n}")
+                } else {
+                    writeln!(out, "{s} {n}")
+                }
+            }
+        }
+    }
+}
+
+// ---- option parsing (getopt_long port) ----
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ArgKind {
+    None,
+    Required,
+    Optional,
 }
 
 struct LongOpt {
     name: &'static str,
-    takes_arg: bool,
-    sel: Option<Selector>,
-    fmt: Option<Format>,
+    kind: ArgKind,
+    /// getopt return code for this option.
+    code: char,
 }
 
 const LONG_OPTS: &[LongOpt] = &[
     LongOpt {
         name: "help",
-        takes_arg: false,
-        sel: None,
-        fmt: None,
+        kind: ArgKind::None,
+        code: 'h',
     },
     LongOpt {
         name: "date",
-        takes_arg: true,
-        sel: None,
-        fmt: None,
+        kind: ArgKind::Required,
+        code: 'D',
     },
     LongOpt {
         name: "series",
-        takes_arg: true,
-        sel: Some(Selector::Series),
-        fmt: None,
-    },
-    LongOpt {
-        name: "days",
-        takes_arg: false,
-        sel: None,
-        fmt: None,
-    }, // optional arg handled specially
-    LongOpt {
-        name: "alias",
-        takes_arg: true,
-        sel: Some(Selector::Alias),
-        fmt: None,
+        kind: ArgKind::Required,
+        code: 'R',
     },
     LongOpt {
         name: "all",
-        takes_arg: false,
-        sel: Some(Selector::All),
-        fmt: None,
+        kind: ArgKind::None,
+        code: 'a',
+    },
+    LongOpt {
+        name: "days",
+        kind: ArgKind::Optional,
+        code: 'y',
     },
     LongOpt {
         name: "devel",
-        takes_arg: false,
-        sel: Some(Selector::Devel),
-        fmt: None,
-    },
-    LongOpt {
-        name: "testing",
-        takes_arg: false,
-        sel: Some(Selector::Testing),
-        fmt: None,
+        kind: ArgKind::None,
+        code: 'd',
     },
     LongOpt {
         name: "stable",
-        takes_arg: false,
-        sel: Some(Selector::Stable),
-        fmt: None,
-    },
-    LongOpt {
-        name: "oldstable",
-        takes_arg: false,
-        sel: Some(Selector::Oldstable),
-        fmt: None,
+        kind: ArgKind::None,
+        code: 's',
     },
     LongOpt {
         name: "supported",
-        takes_arg: false,
-        sel: Some(Selector::Supported),
-        fmt: None,
-    },
-    LongOpt {
-        name: "lts",
-        takes_arg: false,
-        sel: Some(Selector::Lts),
-        fmt: None,
-    },
-    LongOpt {
-        name: "elts",
-        takes_arg: false,
-        sel: Some(Selector::Elts),
-        fmt: None,
+        kind: ArgKind::None,
+        code: 'S',
     },
     LongOpt {
         name: "unsupported",
-        takes_arg: false,
-        sel: Some(Selector::Unsupported),
-        fmt: None,
+        kind: ArgKind::None,
+        code: 'U',
     },
     LongOpt {
         name: "codename",
-        takes_arg: false,
-        sel: None,
-        fmt: Some(Format::Codename),
+        kind: ArgKind::None,
+        code: 'c',
     },
     LongOpt {
         name: "fullname",
-        takes_arg: false,
-        sel: None,
-        fmt: Some(Format::Fullname),
+        kind: ArgKind::None,
+        code: 'f',
     },
     LongOpt {
         name: "release",
-        takes_arg: false,
-        sel: None,
-        fmt: Some(Format::Release),
+        kind: ArgKind::None,
+        code: 'r',
+    },
+    LongOpt {
+        name: "alias",
+        kind: ArgKind::Required,
+        code: 'A',
+    },
+    LongOpt {
+        name: "elts",
+        kind: ArgKind::None,
+        code: 'e',
+    },
+    LongOpt {
+        name: "lts",
+        kind: ArgKind::None,
+        code: 'l',
+    },
+    LongOpt {
+        name: "oldstable",
+        kind: ArgKind::None,
+        code: 'o',
+    },
+    LongOpt {
+        name: "testing",
+        kind: ArgKind::None,
+        code: 't',
     },
 ];
 
-/// Match a long option name allowing unambiguous prefixes (getopt_long).
-fn match_long(name: &str) -> Option<&'static LongOpt> {
+/// getopt_long abbreviation: exact match wins, otherwise a unique prefix.
+/// Returns Err(raw_arg) for unknown/ambiguous options.
+fn match_long(name: &str) -> Result<&'static LongOpt, ()> {
+    if let Some(o) = LONG_OPTS.iter().find(|o| o.name == name) {
+        return Ok(o);
+    }
     let mut found: Option<&LongOpt> = None;
     for o in LONG_OPTS {
-        if o.name == name {
-            return Some(o);
-        }
         if o.name.starts_with(name) {
             if found.is_some() {
-                return None;
+                return Err(());
             }
             found = Some(o);
         }
     }
-    found
+    found.ok_or(())
+}
+
+struct Opts {
+    date: Option<Date>,
+    series: Option<String>,
+    alias: Option<String>,
+    selected_filters: u32,
+    filter: Filter,
+    select: Option<Select>,
+    show_days: bool,
+    date_index: Option<usize>,
+    fmt: Format,
+    just_days: bool,
+    trailing: Vec<String>,
+}
+
+impl Default for Opts {
+    fn default() -> Self {
+        Opts {
+            date: None,
+            series: None,
+            alias: None,
+            selected_filters: 0,
+            filter: Filter::All,
+            select: None,
+            show_days: false,
+            date_index: None,
+            fmt: Format::Codename,
+            just_days: true,
+            trailing: Vec::new(),
+        }
+    }
 }
 
 const HELP: &str = "\u{1}HELP";
 
-/// Parse argv (without argv[0]). Err(HELP) requests usage output;
-/// other Err strings are diagnostics printed after `prog: `.
+fn is_valid_codename(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_lowercase())
+}
+
+fn milestone_index(s: &str) -> Option<usize> {
+    MILESTONES.iter().position(|m| *m == s)
+}
+
+/// Port of the getopt_long loop in main(). Err carries a ready-to-print
+/// diagnostic (already excluding the `prog: ` prefix), or HELP.
 fn parse_args(args: &[String]) -> Result<Opts, String> {
-    let mut o = Opts {
-        selector_count: 0,
-        selector: None,
-        alias: None,
-        series: None,
-        date: None,
-        days_mode: false,
-        milestone: None,
-        format: Format::Codename,
-        trailing: Vec::new(),
-    };
+    let mut o = Opts::default();
     let mut i = 0;
-    let mut end_opts = false;
+    let mut no_more_opts = false;
     while i < args.len() {
         let a = &args[i];
-        if end_opts || !a.starts_with('-') || a == "-" {
+        if no_more_opts || !a.starts_with('-') || a == "-" {
             o.trailing.push(a.clone());
             i += 1;
             continue;
         }
         if a == "--" {
-            end_opts = true;
+            no_more_opts = true;
             i += 1;
             continue;
         }
         if let Some(long) = a.strip_prefix("--") {
-            let (name, inline_val) = match long.split_once('=') {
-                Some((n, v)) => (n, Some(v.to_string())),
+            let (name, inline) = match long.split_once('=') {
+                Some((n, v)) => (n, Some(v)),
                 None => (long, None),
             };
-            let opt = match_long(name).ok_or_else(|| format!("unrecognized option `--{long}'"))?;
-            if opt.name == "days" {
-                // optional_argument: only the = form supplies a value;
-                // a bare --days enables days mode without touching milestone
-                o.days_mode = true;
-                if let Some(v) = inline_val {
-                    o.milestone = Some(v);
-                }
-                i += 1;
-                continue;
+            let opt = match match_long(name) {
+                Ok(o) => o,
+                Err(()) => return Err(format!("unrecognized option `{a}'")),
+            };
+            // A no-argument option given `=value` makes getopt_long return
+            // '?' with optopt set to the option code -> "unrecognized
+            // option `-x'" (the short code, not the long name).
+            if opt.kind == ArgKind::None && inline.is_some() {
+                return Err(format!("unrecognized option `-{}'", opt.code));
             }
-            if opt.name == "help" {
-                if inline_val.is_some() {
-                    return Err("unrecognized option `-h'".to_string());
-                }
-                return Err(HELP.to_string());
-            }
-            let val: Option<String> = if opt.takes_arg {
-                match inline_val {
+            // Resolve the argument value.
+            let val: Option<&str> = match opt.kind {
+                ArgKind::None => None,
+                ArgKind::Optional => inline,
+                ArgKind::Required => match inline {
                     Some(v) => Some(v),
                     None => {
                         i += 1;
                         if i >= args.len() {
-                            let meta = match opt.name {
-                                "date" => "DATE",
-                                "series" => "SERIES",
-                                "alias" => "DIST",
+                            let meta = match opt.code {
+                                'D' => "DATE",
+                                'R' => "SERIES",
+                                'A' => "DIST",
                                 _ => "ARG",
                             };
-                            return Err(format!("option `--{name}' requires an argument {meta}"));
+                            return Err(format!(
+                                "option `--{}' requires an argument {meta}",
+                                opt.name
+                            ));
                         }
-                        Some(args[i].clone())
+                        Some(args[i].as_str())
                     }
-                }
-            } else {
-                if inline_val.is_some() {
-                    return Err(format!("unrecognized option `--{long}'"));
-                }
-                None
+                },
             };
-            apply_long(&mut o, opt, val)?;
+            apply_option(&mut o, opt, val)?;
             i += 1;
             continue;
         }
-        // short options, possibly bundled
+        // short options "hadescrfloty::" — 'S'/'U'/'A'/'D'/'R' are
+        // long-only in the reference tool.
         let chars: Vec<char> = a[1..].chars().collect();
         let mut j = 0;
         while j < chars.len() {
             let c = chars[j];
             match c {
                 'h' => return Err(HELP.to_string()),
-                'a' => bump(&mut o, Selector::All),
-                'd' => bump(&mut o, Selector::Devel),
-                't' => bump(&mut o, Selector::Testing),
-                's' => bump(&mut o, Selector::Stable),
-                'o' => bump(&mut o, Selector::Oldstable),
-                'l' => bump(&mut o, Selector::Lts),
-                'e' => bump(&mut o, Selector::Elts),
-                'c' => o.format = Format::Codename,
-                'f' => o.format = Format::Fullname,
-                'r' => o.format = Format::Release,
+                'a' | 'd' | 't' | 's' | 'o' | 'l' | 'e' => {
+                    apply_option(&mut o, short_opt(c).unwrap(), None)?;
+                }
+                'c' | 'f' | 'r' => apply_option(&mut o, short_opt(c).unwrap(), None)?,
                 'y' => {
-                    o.days_mode = true;
                     let rest: String = chars[j + 1..].iter().collect();
-                    if !rest.is_empty() {
-                        o.milestone = Some(rest);
-                    }
+                    let v = if rest.is_empty() {
+                        None
+                    } else {
+                        Some(rest.as_str())
+                    };
+                    apply_option(&mut o, &DAYS_OPT, v)?;
                     j = chars.len();
                     continue;
                 }
@@ -438,221 +739,197 @@ fn parse_args(args: &[String]) -> Result<Opts, String> {
     Ok(o)
 }
 
-fn bump(o: &mut Opts, sel: Selector) {
-    o.selector_count += 1;
-    o.selector = Some(sel);
+static DAYS_OPT: LongOpt = LongOpt {
+    name: "days",
+    kind: ArgKind::Optional,
+    code: 'y',
+};
+
+fn short_opt(code: char) -> Option<&'static LongOpt> {
+    // Synthetic descriptor for the short-only 'y' code; it shares the
+    // same apply_option dispatch as the --days long option.
+    LONG_OPTS
+        .iter()
+        .find(|o| o.code == code)
+        .or(if code == 'y' { Some(&DAYS_OPT) } else { None })
 }
 
-fn apply_long(o: &mut Opts, opt: &LongOpt, val: Option<String>) -> Result<(), String> {
-    match opt.name {
-        "date" => {
-            if o.date.is_some() {
-                return Err("Date specified multiple times.".to_string());
-            }
-            o.date = val;
-        }
-        "series" => {
-            if o.series.is_some() {
-                return Err("series requested multiple times.".to_string());
-            }
-            let v = val.unwrap_or_default();
-            if v.is_empty() || !v.bytes().all(|b| b.is_ascii_lowercase()) {
-                return Err(format!("invalid distribution series `{v}'"));
-            }
-            o.series = Some(v);
-            bump(o, Selector::Series);
-        }
-        "alias" => {
+fn apply_option(o: &mut Opts, opt: &LongOpt, val: Option<&str>) -> Result<(), String> {
+    match opt.code {
+        'h' => Err(HELP.to_string()),
+        'A' => {
             if o.alias.is_some() {
                 return Err("--alias requested multiple times.".to_string());
             }
-            let v = val.unwrap_or_default();
-            if v.is_empty() || !v.bytes().all(|b| b.is_ascii_lowercase()) {
+            let v = val.unwrap_or("");
+            if !is_valid_codename(v) {
                 return Err(format!("invalid distribution codename `{v}'"));
             }
-            o.alias = Some(v);
-            bump(o, Selector::Alias);
+            o.alias = Some(v.to_string());
+            o.selected_filters += 1;
+            Ok(())
         }
-        _ => {
-            if let Some(sel) = opt.sel {
-                bump(o, sel);
-            } else if let Some(f) = opt.fmt {
-                o.format = f;
+        'D' => {
+            if o.date.is_some() {
+                return Err("Date specified multiple times.".to_string());
+            }
+            let v = val.unwrap_or("");
+            match parse_date_arg(v) {
+                Some(d) => {
+                    o.date = Some(d);
+                    Ok(())
+                }
+                None => Err(format!("invalid date `{v}'")),
             }
         }
+        'R' => {
+            if o.series.is_some() {
+                return Err("series requested multiple times.".to_string());
+            }
+            let v = val.unwrap_or("");
+            if !is_valid_codename(v) {
+                return Err(format!("invalid distribution series `{v}'"));
+            }
+            o.series = Some(v.to_string());
+            o.selected_filters += 1;
+            Ok(())
+        }
+        'y' => {
+            o.show_days = true;
+            if let Some(v) = val {
+                match milestone_index(v) {
+                    Some(idx) => o.date_index = Some(idx),
+                    None => return Err(format!("invalid milestone: {v}")),
+                }
+            }
+            Ok(())
+        }
+        'a' => selector(o, Filter::All, None),
+        'd' => selector(o, Filter::Devel, Some(Select::First)),
+        't' => selector(o, Filter::Testing, Some(Select::LatestCreated)),
+        's' => selector(o, Filter::Stable, Some(Select::LatestRelease)),
+        'o' => selector(o, Filter::Oldstable, Some(Select::Oldstable)),
+        'e' => selector(o, Filter::Elts, None),
+        'l' => selector(o, Filter::Lts, None),
+        'S' => selector(o, Filter::Supported, None),
+        'U' => selector(o, Filter::Unsupported, None),
+        'c' => {
+            o.just_days = false;
+            o.fmt = Format::Codename;
+            Ok(())
+        }
+        'f' => {
+            o.just_days = false;
+            o.fmt = Format::Fullname;
+            Ok(())
+        }
+        'r' => {
+            o.just_days = false;
+            o.fmt = Format::Release;
+            Ok(())
+        }
+        _ => unreachable!(),
     }
+}
+
+fn selector(o: &mut Opts, f: Filter, s: Option<Select>) -> Result<(), String> {
+    o.selected_filters += 1;
+    o.filter = f;
+    o.select = s;
     Ok(())
 }
 
-fn date_le(s: &str, today: i64) -> bool {
-    parse_date(s).map(|d| d <= today).unwrap_or(false)
+// ---- top level ----
+
+// The reference tool hardcodes NAME ("debian-distro-info") in every
+// diagnostic regardless of argv[0]; `prog` is accepted for API
+// compatibility but PROG is always used.
+fn fail(err: &mut dyn Write, _prog: &str, msg: &str) -> i32 {
+    let _ = writeln!(err, "{PROG}: {msg}");
+    1
 }
 
-fn date_lt(s: &str, today: i64) -> bool {
-    parse_date(s).map(|d| d < today).unwrap_or(false)
-}
-
-fn date_ge(s: &str, today: i64) -> bool {
-    parse_date(s).map(|d| d >= today).unwrap_or(false)
-}
-
-fn unsupported(d: &Dist, today: i64) -> bool {
-    !d.release.is_empty() && !d.eol.is_empty() && date_lt(&d.eol, today)
-}
-
-/// Index of the stable release: newest release <= today whose support
-/// has not ended (or has no recorded eol).
-fn stable_index(rel: &[&Dist], today: i64) -> Option<usize> {
-    rel.iter()
-        .position(|d| d.eol.is_empty() || !date_le(&d.eol, today))
-}
-
-/// Rows selected by a selector at `today` (csv order for lists).
-fn select<'a>(
-    dists: &'a [Dist],
-    sel: Selector,
-    series_arg: Option<&str>,
-    today: i64,
-) -> Vec<&'a Dist> {
-    match sel {
-        Selector::All => dists.iter().collect(),
-        Selector::Series => {
-            let s = series_arg.unwrap_or("");
-            dists.iter().filter(|d| d.series == s).collect()
-        }
-        Selector::Devel => dists.iter().filter(|d| d.series == "sid").collect(),
-        Selector::Stable | Selector::Oldstable => {
-            let mut rel: Vec<&Dist> = dists
-                .iter()
-                .filter(|d| !d.release.is_empty() && date_le(&d.release, today))
-                .collect();
-            rel.sort_by(|a, b| {
-                parse_date(&b.release)
-                    .unwrap_or(0)
-                    .cmp(&parse_date(&a.release).unwrap_or(0))
-            });
-            match stable_index(&rel, today) {
-                Some(i) if sel == Selector::Stable => vec![rel[i]],
-                Some(i) if i + 1 < rel.len() => vec![rel[i + 1]],
-                _ => Vec::new(),
-            }
-        }
-        Selector::Testing => {
-            let mut best: Option<&Dist> = None;
-            for d in dists {
-                if d.created.is_empty()
-                    || !date_le(&d.created, today)
-                    || (!d.release.is_empty() && date_le(&d.release, today))
-                {
-                    continue;
-                }
-                let better = match best {
-                    None => true,
-                    Some(b) => {
-                        parse_date(&d.created).unwrap_or(0) > parse_date(&b.created).unwrap_or(0)
-                    }
-                };
-                if better {
-                    best = Some(d);
-                }
-            }
-            best.into_iter().collect()
-        }
-        Selector::Supported => dists
-            .iter()
-            .filter(|d| {
-                !d.created.is_empty() && date_le(&d.created, today) && !unsupported(d, today)
-            })
-            .collect(),
-        Selector::Unsupported => dists.iter().filter(|d| unsupported(d, today)).collect(),
-        Selector::Lts => dists
-            .iter()
-            .filter(|d| {
-                !d.eol.is_empty()
-                    && date_lt(&d.eol, today)
-                    && !d.eol_lts.is_empty()
-                    && date_ge(&d.eol_lts, today)
-            })
-            .collect(),
-        Selector::Elts => dists
-            .iter()
-            .filter(|d| {
-                !d.eol.is_empty()
-                    && date_lt(&d.eol, today)
-                    && (d.eol_lts.is_empty() || date_lt(&d.eol_lts, today))
-                    && !d.eol_elts.is_empty()
-                    && date_ge(&d.eol_elts, today)
-            })
-            .collect(),
-        Selector::Alias => Vec::new(),
+fn fail_lines(err: &mut dyn Write, _prog: &str, lines: &[String]) -> i32 {
+    for l in lines {
+        let _ = writeln!(err, "{PROG}: {l}");
     }
+    1
 }
 
-fn format_row(d: &Dist, fmt: Format, milestone: Option<&str>, today: i64) -> String {
-    if let Some(m) = milestone {
-        let field = d.date(m);
-        return match parse_date(field) {
-            Some(dd) if !field.is_empty() => (dd - today).to_string(),
-            _ => "(unknown)".to_string(),
+/// strtoull() semantics for SOURCE_DATE_EPOCH: skip whitespace, optional
+/// sign, digits; saturate at U64::MAX; the whole remainder must be digits
+/// (endptr must land on '\0').
+fn strtoull(s: &str) -> Option<u64> {
+    let b = s.as_bytes();
+    let mut pos = 0;
+    while pos < b.len() && b[pos].is_ascii_whitespace() {
+        pos += 1;
+    }
+    let mut neg = false;
+    if pos < b.len() && (b[pos] == b'+' || b[pos] == b'-') {
+        neg = b[pos] == b'-';
+        pos += 1;
+    }
+    let start = pos;
+    let mut v: u64 = 0;
+    let mut overflow = false;
+    while pos < b.len() && b[pos].is_ascii_digit() {
+        let d = (b[pos] - b'0') as u64;
+        v = match v.checked_mul(10).and_then(|x| x.checked_add(d)) {
+            Some(x) => x,
+            None => {
+                overflow = true;
+                u64::MAX
+            }
         };
+        pos += 1;
     }
-    match fmt {
-        Format::Codename => d.series.clone(),
-        Format::Fullname => format!("Debian {} \"{}\"", d.version, d.codename),
-        Format::Release => {
-            if d.version.is_empty() {
-                d.series.clone()
-            } else {
-                d.version.clone()
+    if pos == start || pos != b.len() {
+        return None;
+    }
+    // On overflow strtoull returns ULLONG_MAX and the sign is not applied.
+    if overflow {
+        return Some(u64::MAX);
+    }
+    Some(if neg { v.wrapping_neg() } else { v })
+}
+
+/// get_current_date(): SOURCE_DATE_EPOCH when valid, else `fallback`
+/// (days since epoch). Invalid epoch values warn on stderr.
+fn current_date(fallback_days: i64, err: &mut dyn Write) -> Date {
+    let mut secs: Option<i64> = None;
+    if let Ok(sde) = std::env::var("SOURCE_DATE_EPOCH") {
+        match strtoull(&sde) {
+            // epoch > 0 && epoch < ULONG_MAX (u64::MAX on this platform)
+            Some(epoch) if epoch > 0 && epoch < u64::MAX => secs = Some(epoch as i64),
+            _ => {
+                let _ = writeln!(
+                    err,
+                    "{PROG}: Environment variable SOURCE_DATE_EPOCH='{sde}' not a valid epoch. Ignoring."
+                );
             }
         }
     }
+    let days = secs.map(|s| s.div_euclid(86400)).unwrap_or(fallback_days);
+    let (y, m, d) = civil_from_days(days);
+    Date {
+        year: y,
+        month: m,
+        day: d,
+    }
 }
 
-/// Alias of a codename at `today`: stable/oldstable/testing/unstable,
-/// or the codename itself when it carries no alias.
-fn alias_of(dists: &[Dist], codename_lower: &str, today: i64) -> String {
-    if matches!(
-        codename_lower,
-        "stable" | "oldstable" | "testing" | "unstable"
-    ) {
-        return codename_lower.to_string();
-    }
-    let stable = select(dists, Selector::Stable, None, today);
-    let oldstable = select(dists, Selector::Oldstable, None, today);
-    let testing = select(dists, Selector::Testing, None, today);
-    for d in dists {
-        if d.series.eq_ignore_ascii_case(codename_lower)
-            || d.codename.eq_ignore_ascii_case(codename_lower)
-        {
-            if stable.first().map(|s| s.series.as_str()) == Some(d.series.as_str()) {
-                return "stable".to_string();
-            }
-            if oldstable.first().map(|s| s.series.as_str()) == Some(d.series.as_str()) {
-                return "oldstable".to_string();
-            }
-            if testing.first().map(|s| s.series.as_str()) == Some(d.series.as_str()) {
-                return "testing".to_string();
-            }
-            if d.series == "sid" {
-                return "unstable".to_string();
-            }
-            return codename_lower.to_string();
-        }
-    }
-    codename_lower.to_string()
-}
-
-/// Run the tool against CSV text. `today` is days since epoch.
+/// Run the tool against CSV text. `today_days` is days since epoch, used
+/// when neither --date nor SOURCE_DATE_EPOCH applies.
 pub fn execute(
     args: &[String],
     csv: &str,
-    today: i64,
+    today_days: i64,
     prog: &str,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> i32 {
-    let opts = match parse_args(args) {
+    let o = match parse_args(args) {
         Ok(o) => o,
         Err(m) if m == HELP => {
             let _ = write!(out, "{USAGE}");
@@ -660,80 +937,91 @@ pub fn execute(
         }
         Err(m) => return fail(err, prog, &m),
     };
-    if !opts.trailing.is_empty() {
+    if !o.trailing.is_empty() {
         return fail(
             err,
             prog,
-            &format!("unrecognized arguments: {}", opts.trailing.join(" ")),
+            &format!("unrecognized arguments: {}", o.trailing.join(" ")),
         );
     }
-    // days/milestone mode
-    let milestone: Option<String> = if opts.days_mode {
-        let m = opts
-            .milestone
-            .clone()
-            .unwrap_or_else(|| "release".to_string());
-        if !MILESTONES.contains(&m.as_str()) {
-            return fail(err, prog, &format!("invalid milestone: {m}"));
-        }
-        Some(m)
-    } else {
-        None
-    };
-    // date validity
-    let today = match &opts.date {
-        Some(ds) => match parse_date(ds) {
-            Some(d) => d,
-            None => return fail(err, prog, &format!("invalid date `{ds}'")),
-        },
-        None => today,
-    };
-    if opts.selector_count != 1 {
-        return fail(err, prog, EXACTLY_ONE);
+    if o.selected_filters != 1 {
+        return fail(
+            err,
+            prog,
+            "You have to select exactly one of --alias, --all, --devel, \
+--elts, --lts, --oldstable, --stable, --supported, --series, --testing, \
+--unsupported.",
+        );
     }
+    let date = match o.date {
+        Some(d) => d,
+        None => current_date(today_days, err),
+    };
     let dists = match parse_csv(csv) {
         Ok(d) => d,
-        Err(m) => return fail(err, prog, &m),
+        Err(lines) => return fail_lines(err, prog, &lines),
     };
-    // series validity
-    if let Some(s) = &opts.series {
-        if !dists.iter().any(|d| &d.series == s) {
-            return fail(err, prog, &format!("unknown distribution series `{s}'"));
-        }
-    }
-    // outdated check: date must be >= earliest release and < latest eol
-    let min_release = dists
-        .iter()
-        .filter(|d| !d.release.is_empty())
-        .filter_map(|d| parse_date(&d.release))
-        .min();
-    let max_eol = dists
-        .iter()
-        .filter(|d| !d.eol.is_empty())
-        .filter_map(|d| parse_date(&d.eol))
-        .max();
-    if min_release.is_some_and(|m| today < m) || max_eol.is_some_and(|m| today >= m) {
-        return fail(err, prog, OUTDATED);
-    }
-    let sel = opts.selector.unwrap();
-    if sel == Selector::Alias {
-        let a = opts.alias.clone().unwrap_or_default();
-        let _ = writeln!(out, "{}", alias_of(&dists, &a, today));
-        return 0;
-    }
-    let series_arg = if sel == Selector::Series {
-        opts.series.as_deref()
+    let date_index = if o.show_days {
+        Some(o.date_index.unwrap_or(1)) // default milestone: release
     } else {
         None
     };
-    for d in select(&dists, sel, series_arg, today) {
-        let _ = writeln!(
-            out,
-            "{}",
-            format_row(d, opts.format, milestone.as_deref(), today)
-        );
+
+    if let Some(alias) = &o.alias {
+        // DEBIAN --alias path: resolve all four aliases; any empty
+        // selection means the data is outdated.
+        let oldstable = get_distro(&dists, date, Filter::Oldstable, Select::Oldstable);
+        let stable = get_distro(&dists, date, Filter::Stable, Select::LatestRelease);
+        let testing = get_distro(&dists, date, Filter::Testing, Select::LatestCreated);
+        let unstable = get_distro(&dists, date, Filter::Devel, Select::First);
+        let (Some(oldstable), Some(stable), Some(testing), Some(unstable)) =
+            (oldstable, stable, testing, unstable)
+        else {
+            return fail(err, prog, OUTDATED_ERROR);
+        };
+        let _ = if oldstable.series == *alias {
+            writeln!(out, "oldstable")
+        } else if stable.series == *alias {
+            writeln!(out, "stable")
+        } else if testing.series == *alias {
+            writeln!(out, "testing")
+        } else if unstable.series == *alias {
+            writeln!(out, "unstable")
+        } else {
+            writeln!(out, "{alias}")
+        };
+        return 0;
     }
-    0
+
+    if let Some(series) = &o.series {
+        match select_series(&dists, series) {
+            Some(d) => {
+                let _ = print_distro(d, out, o.fmt, o.just_days, date_index, date);
+                0
+            }
+            None => fail(
+                err,
+                prog,
+                &format!("unknown distribution series `{series}'"),
+            ),
+        }
+    } else if let Some(sel) = o.select {
+        match get_distro(&dists, date, o.filter, sel) {
+            Some(d) => {
+                let _ = print_distro(d, out, o.fmt, o.just_days, date_index, date);
+                0
+            }
+            None => fail(err, prog, OUTDATED_ERROR),
+        }
+    } else {
+        // list mode: filter_data prints every matching row in CSV order
+        for d in &dists {
+            if apply_filter(o.filter, date, d) {
+                let _ = print_distro(d, out, o.fmt, o.just_days, date_index, date);
+            }
+        }
+        0
+    }
 }
 
 /// Convenience: run against the default CSV path.
@@ -741,11 +1029,22 @@ pub fn run_default(args: &[String], prog: &str) -> i32 {
     let csv = match std::fs::read_to_string(DEFAULT_CSV) {
         Ok(t) => t,
         Err(e) => {
-            eprintln!("{prog}: cannot read `{DEFAULT_CSV}': {e}");
+            // strerror() text: io::Error's Display appends " (os error N)".
+            let m = e.to_string();
+            let msg = match m.rfind(" (os error ") {
+                Some(p) if m.ends_with(')') => &m[..p],
+                _ => &m,
+            };
+            eprintln!("{PROG}: Failed to open {DEFAULT_CSV}: {msg}");
             return 1;
         }
     };
     let mut out = std::io::stdout().lock();
     let mut err = std::io::stderr().lock();
-    execute(args, &csv, today_days(), prog, &mut out, &mut err)
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+        .div_euclid(86400);
+    execute(args, &csv, now, prog, &mut out, &mut err)
 }

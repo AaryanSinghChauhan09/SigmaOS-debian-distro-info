@@ -2,16 +2,19 @@
 
 use sigmaos_debian_distro_info as di;
 
+// Canonical distro-info CSV style: absent milestones are omitted by
+// truncating trailing fields, never written as empty `,,` cells (an
+// empty-but-present date field is a parse error in the reference tool).
 const CSV: &str = "version,codename,series,created,release,eol,eol-lts,eol-elts\n\
-1.1,Buzz,buzz,1993-08-16,1996-06-17,1997-06-05,,\n\
-10,Buster,buster,2017-07-05,2019-07-06,2022-06-30,2024-06-30,\n\
+1.1,Buzz,buzz,1993-08-16,1996-06-17,1997-06-05\n\
+10,Buster,buster,2017-07-05,2019-07-06,2022-06-30,2024-06-30\n\
 11,Bullseye,bullseye,2019-07-06,2021-08-14,2024-08-14,2026-08-31,2031-06-30\n\
 12,Bookworm,bookworm,2021-08-14,2023-06-10,2026-07-11,2028-06-30,2033-06-30\n\
 13,Trixie,trixie,2023-06-10,2025-08-09,2028-08-09,2030-06-30,2035-06-30\n\
-14,Forky,forky,2025-08-09,,,2029-06-30,\n\
-15,Duke,duke,2027-08-01,,,,\n\
-,Sid,sid,1993-08-16,,,,\n\
-,Experimental,experimental,1993-08-16,,,,\n";
+14,Forky,forky,2025-08-09\n\
+15,Duke,duke,2027-08-01\n\
+,Sid,sid,1993-08-16\n\
+,Experimental,experimental,1993-08-16\n";
 
 // 2026-12-09
 const TODAY: i64 = 20796;
