@@ -11,7 +11,7 @@ state. Regenerate rather than hand-editing; per-repo truth lives in
 - **Implementation:** Rust crate — 2 source file(s), ~768 LOC
 - **Language:** rust · **Maturity:** Implemented
 - **Tests:** `tests/` present · **CI workflows:** 0
-- **Last commit:** debian-distro-info: release-database query tool, 135/135 diff-verified (2026-12-09)
+- **Last commit:** Add AI-AGENT-STATUS.md (2026-12-09)
 - **Working tree:** clean
 
 ## Connection status
