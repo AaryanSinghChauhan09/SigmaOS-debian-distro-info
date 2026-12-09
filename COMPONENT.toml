@@ -1,0 +1,16 @@
+[component]
+name = "SigmaOS-debian-distro-info"
+tier = 2
+stability = "beta"
+language = "rust"
+description = "debian-distro-info-compatible Debian release database query tool"
+upstream = []
+
+[contract]
+provides = ["debian-distro-info", "sigmaos-debian-distro-info"]
+depends_on = []
+
+[maturity]
+status = "Implemented"
+test_evidence = "cargo test; 135/135 differential scenarios vs real debian-distro-info"
+next_milestone = "ubuntu/devuan/elxr distro-info CSV variants"
