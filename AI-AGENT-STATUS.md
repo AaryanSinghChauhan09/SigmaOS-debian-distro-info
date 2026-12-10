@@ -8,10 +8,10 @@ state. Regenerate rather than hand-editing; per-repo truth lives in
 
 - **Component:** SigmaOS-debian-distro-info
 - **Description:** debian-distro-info-compatible Debian release database query tool
-- **Implementation:** Rust crate — 2 source file(s), ~1067 LOC
+- **Implementation:** Rust crate — 2 source file(s), ~1069 LOC
 - **Language:** rust · **Maturity:** Implemented
 - **Tests:** `tests/` present · **CI workflows:** 0
-- **Last commit:** Refresh AI-AGENT-STATUS.md (2026-12-09)
+- **Last commit:** chore(safety): enforce #![forbid(unsafe_code)] and verify fmt/clippy/tests (2026-12-09)
 - **Working tree:** clean
 
 ## Connection status
