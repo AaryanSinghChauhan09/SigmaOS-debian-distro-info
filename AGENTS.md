@@ -35,3 +35,7 @@ cargo fmt --check
   real binary byte-identical (stdout/stderr/rc). Known divergence: real
   segfaults (rc 139) on CSV rows with fewer than 3 fields (NULL series);
   this port reports cleanly instead.
+
+## Repository Skill
+
+- Read `.agents/skills/sigmaos-debian-distro-info-maintenance/SKILL.md` before changing code, tests, manifests, or documentation.
