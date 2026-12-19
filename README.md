@@ -28,3 +28,15 @@ boundaries, date-validity range (`>=` earliest release, `<` latest eol),
 getopt-long prefix matching, optional-argument `--days`/`-y` handling,
 parse-time series/codename charset validation, and every diagnostic
 string and exit code.
+
+## Packaging
+
+`scripts/build-deb.sh` builds the binary with cargo and packs it as
+`sigmaos-debian-distro-info_<ver>_<arch>.deb` via `dpkg-deb` for the SigmaOS Debian overlay
+(`SigmaOS-pkgs-deb`, suite `trixie-sigmaos`). The binary
+installs as `/usr/bin/sigmaos-debian-distro-info` — never the upstream archive name — so
+it cannot collide with the corresponding Debian package.
+`tests/build-deb.sh` verifies the package. Flags: `--debug`,
+`--output=DIR`, `--version=VER` (default `0.1.0-1` from `Cargo.toml`).
+
+## See Also

@@ -12,5 +12,5 @@ depends_on = []
 
 [maturity]
 status = "Implemented"
-test_evidence = "cargo test; 135/135 differential scenarios vs real debian-distro-info"
+test_evidence = "cargo test; 135/135 differential scenarios vs real debian-distro-info; tests/build-deb.sh PASS"
 next_milestone = "ubuntu/devuan/elxr distro-info CSV variants"
