@@ -1,6 +1,6 @@
 ---
 name: sigmaos-debian-distro-info-maintenance
-description: Maintain SigmaOS-debian-distro-info (system): debian-distro-info-compatible Debian release database query tool
+description: "Maintain SigmaOS-debian-distro-info (system): debian-distro-info-compatible Debian release database query tool"
 ---
 
 # SigmaOS-debian-distro-info Maintenance & Parity Skill
