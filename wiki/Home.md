@@ -1,6 +1,18 @@
-# SigmaOS-debian-distro-info
-SigmaOS component. GPL-3.0-or-later. Rolling release.
-No unsafe code. AAA tests. No secrets in code.
+# SigmaOS-debian-distro-info Wiki
+
+Welcome to the SigmaOS-debian-distro-info documentation.
+
+debian-distro-info-compatible Debian release database query tool.
+
+## Pages
+
+- [debian-distro-info_Wiki](debian-distro-info_Wiki.md)
+
+## Quick links
+
+- [README](../README.md) — quick-start and usage
+- [COMPONENT.toml](../COMPONENT.toml) — SigmaOS component metadata
+- [STATUS.md](../STATUS.md) — component status and agent notes
 
 ## Debian-track readiness
 
