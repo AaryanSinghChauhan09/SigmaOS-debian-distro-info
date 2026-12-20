@@ -29,3 +29,10 @@
 
 See `AGENTS.md` — it is the authoritative rule set (build/test gates, no-unsafe, AAA tests,
 GPL-3.0-or-later, SigmaOS identity, no upstream references, fail-fast, secure defaults).
+
+## Debian-Edition Readiness
+
+- [ ] The Debian edition identifies as trixie; this database must know the
+      `trixie-sigmaos` overlay suite so tools reporting release/channel
+      (distro-info, MOTD, update managers) stay truthful.
+- [ ] Add a fixture test covering trixie + SigmaOS snapshot metadata.
