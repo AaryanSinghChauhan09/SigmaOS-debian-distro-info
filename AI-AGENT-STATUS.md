@@ -8,7 +8,7 @@ state. Regenerate rather than hand-editing; per-repo truth lives in
 
 - **Component:** SigmaOS-debian-distro-info
 - **Description:** debian-distro-info-compatible Debian release database query tool
-- **Implementation:** Rust crate — 2 source file(s), ~1069 LOC
+- **Implementation:** Rust — 3 source file(s), ~1194 LOC + 3 shell script(s), ~139 LOC
 - **Language:** rust · **Maturity:** Implemented
 - **Tests:** `tests/` present · **CI workflows:** 1
 - **Last commit:** docs(contributing): replace stub with fleet-standard guide (2026-12-21)
