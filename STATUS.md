@@ -57,3 +57,16 @@ GPL-3.0-or-later, SigmaOS identity, no upstream references, fail-fast, secure de
       `trixie-sigmaos` overlay suite so tools reporting release/channel
       (distro-info, MOTD, update managers) stay truthful.
 - [ ] Add a fixture test covering trixie + SigmaOS snapshot metadata.
+
+<!-- sigmaos-whats-next:begin -->
+
+## What's next
+
+- **Declared maturity:** `Implemented`
+- **Next milestone:** ubuntu/devuan/elxr distro-info CSV variants
+- **Test evidence:** cargo test; 135/135 differential scenarios vs real debian-distro-info; tests/build-deb.sh PASS
+- Declared next milestone: ubuntu/devuan/elxr distro-info CSV variants
+- Harden edge cases, extend differential tests against the reference behavior, and wire the component into the ISO image / dependent suites.
+- Agent entry points: `AGENTS.md` (rules), `STATUS.md` (current state + fleet connections), `COMPONENT.toml` (contract), `wiki/` (full docs).
+
+<!-- sigmaos-whats-next:end -->
