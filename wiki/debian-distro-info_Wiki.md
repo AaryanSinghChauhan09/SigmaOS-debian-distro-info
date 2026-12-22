@@ -6,7 +6,7 @@ debian-distro-info-compatible Debian release database query tool
 
 SigmaOS-debian-distro-info is a SigmaOS component. **Language:** rust · **Tier:** 2 · **Stability:** beta
 
-**Provides:** `debian-distro-info` `sigmaos-debian-distro-info`
+**Provides:** `debian-distro-info`, `sigmaos-debian-distro-info`
 
 **Depends on:** (none)
 
