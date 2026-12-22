@@ -15,7 +15,7 @@
 
 ## Contract
 
-- Provides:  debian-distro-info  sigmaos-debian-distro-info
+- Provides:  `debian-distro-info`, `sigmaos-debian-distro-info`
 - Depends on:  
 - Interconnect hook: `tools-sigmaos.sh`
 
