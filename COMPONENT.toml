@@ -4,6 +4,7 @@ tier = 2
 stability = "beta"
 language = "rust"
 description = "debian-distro-info-compatible Debian release database query tool"
+license = "GPL-3.0-or-later"
 upstream = []
 
 [contract]
