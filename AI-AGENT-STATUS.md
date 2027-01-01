@@ -8,10 +8,10 @@ state. Regenerate rather than hand-editing; per-repo truth lives in
 
 - **Component:** SigmaOS-debian-distro-info
 - **Description:** debian-distro-info-compatible Debian release database query tool
-- **Implementation:** Rust — 3 source file(s), ~1194 LOC + 3 shell script(s), ~139 LOC
+- **Implementation:** Rust — 3 source file(s), ~1194 LOC + 3 shell script(s), ~182 LOC
 - **Language:** rust · **Maturity:** Implemented
 - **Tests:** `tests/` present · **CI workflows:** 1
-- **Last commit:** chore(cargo): add repository URL to package metadata (2026-12-23)
+- **Last commit:** docs(wiki): add _Sidebar.md navigation generated from wiki pages (2027-01-01)
 - **Working tree:** clean
 
 ## Connection status
