@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! debian-distro-info CLI — drop-in compatible with the reference tool.
 
 use sigmaos_debian_distro_info as di;
