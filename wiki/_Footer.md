@@ -1,0 +1,1 @@
+**SigmaOS-debian-distro-info** · [Repository](https://github.com/AaryanSinghChauhan09/SigmaOS-debian-distro-info) · [Issues](https://github.com/AaryanSinghChauhan09/SigmaOS-debian-distro-info/issues) · [SigmaOS Wiki](https://github.com/AaryanSinghChauhan09/SigmaOS/wiki)

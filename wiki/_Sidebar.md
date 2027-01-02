@@ -1,6 +1,6 @@
 ## SigmaOS-debian-distro-info
 
-- [Home](Home.md) — SigmaOS-debian-distro-info Wiki
+- [Home](Home.md)
 - [debian-distro-info_Wiki](debian-distro-info_Wiki.md) — SigmaOS-debian-distro-info Component Wiki
 
 ## Fleet
